@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "cap_holes"
-version = "1.4.2"
+version = "1.7.0"
 name = "Hole Filler"
 tagline = "Close open mesh boundaries in Object and Edit Modes"
 maintainer = "Cyril Grégoire"
@@ -8,3 +8,4 @@ type = "add-on"
 tags = ["Mesh"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
+website = "https://github.com/Trucabulles/hole_filler"
