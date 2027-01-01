@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "cap_holes"
-version = "1.7.0"
+version = "1.7.1"
 name = "Hole Filler"
 tagline = "Close open mesh boundaries in Object and Edit Modes"
 maintainer = "Cyril Grégoire"

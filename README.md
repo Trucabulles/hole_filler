@@ -1,4 +1,4 @@
-# Hole Filler 1.7.0
+# Hole Filler 1.7.1
 
 Fill open mesh boundaries in Blender 4.2 or later. Tested in Blender 4.3.2.
 No external dependencies. Copyright © 2026 Cyril Grégoire.
@@ -83,7 +83,8 @@ Use Ctrl+Z to undo. Use F9 immediately after filling to adjust settings.
 
 ## Choosing a method
 
-**Fill** closes simple loops and triangulates between nested coplanar loops
+**Fill** uses Blender’s native beauty triangulation (Alt+F) at level 0,
+without adding vertices. It triangulates between nested coplanar loops
 to preserve cutouts in extruded letters. New faces use flat shading.
 For reliable results, use welded, closed contours without intersections.
 Branching contours are skipped.
@@ -143,7 +144,10 @@ the limit. For a group of nested contours, each must meet the limit.
 ## Subdivisions and UVs
 
 Subdivisions (0–3, default 0) acts only on the newly filled patch in
-Fill, Quad Fill and Grid Fill. Each pass splits triangles
+Fill, Quad Fill and Grid Fill. Fill at levels 1–3 distributes interior points
+on staggered rows and retriangulates the whole opening with constrained
+Delaunay. Higher levels halve the target spacing. Fixed borders and sharp
+corners can still cause thin triangles. Quad Fill and Grid Fill split triangles
 at their centers and inserts an inner ring on convex quads. N-gons and
 concave quads are triangulated first. These three modes never split original rim edges.
 Triangulated uses Max Edge Length instead.
@@ -199,7 +203,7 @@ fill operation on a temporary mesh. Turquoise lines show new grid edges.
 Orbit to inspect the other side. Fill Holes or Enter to apply, Esc or
 Cancel to cancel. The ordinary fill buttons bypass the preview.
 
-## Live controls (1.7.0)
+## Live controls (1.7.1)
 
 Start a preview and edit settings in the sidebar, including Method, UVs,
 and Max Sides. Committed field values update the temporary geometry.

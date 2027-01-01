@@ -406,7 +406,7 @@ def frame(group, matrix):
     return origin, basis, rings, uv
 
 
-def lattice(outlines, step):
+def lattice(outlines, step, rim_limit=0.0):
     # Scan all rings together using the even-odd rule. Alternate rows by
     # half a step to obtain near-equilateral triangles in the interior.
     pts = outlines[0]
@@ -419,11 +419,13 @@ def lattice(outlines, step):
     cx, cy = (xmin+xmax)/2, (ymin+ymax)/2
     segs = [(poly[i-1], v) for poly in outlines for i, v in enumerate(poly)]
     # Remove a narrow strip along all edges, including horizontal edges.
-    clearance = 0.46 * step
+    # Refined Fill must accommodate long locked rim segments. Leave
+    # more room for their adjacent triangles than for short segments.
+    segs = [(a,b,max(0.46*step,min(rim_limit,0.30*(b-a).length))) for a,b in segs]
     for j in range(-int(ny/2), int(ny/2)+1):
         y = cy + dy*j
         cuts, blocked = [], []
-        for a,b in segs:
+        for a,b,clearance in segs:
             if (a.y > y) != (b.y > y):
                 cuts.append(a.x + (y-a.y)*(b.x-a.x)/(b.y-a.y))
             if min(a.y,b.y) > y+clearance or max(a.y,b.y) < y-clearance:
@@ -575,7 +577,44 @@ def split_rims(bm, plans, verts, uv, coords):
             start = vertex
 
 
-def triangle_patch(bm, group, plane, limit, warnings, split, angle):
+def fill_refinement(coords, constraints, outlines, eps, levels):
+    """Refine the domain as a whole, leaving every original segment locked."""
+    areas = [abs(sum(v.cross(poly[i-1]) for i,v in enumerate(poly)))*0.5
+             for poly in outlines]
+    area = areas[0]-sum(areas[1:])
+    perimeter = sum((coords[a]-coords[b]).length for a,b in constraints)
+    if area <= eps*perimeter:
+        raise ValueError("Fill: unstable projection")
+    # Use both the typical triangle area and stroke width for narrow letters.
+    pitch = min(sqrt(area/max(1,len(coords)-2)), 1.4*area/perimeter)
+    # Bound density for long thin strokes with sparse borders.
+    pitch = max(pitch,sqrt(area/(3*len(coords)))) / (2**(levels-1))
+    if pitch <= eps or area/(pitch*pitch)>MAX_SAMPLES:
+        raise ValueError("Fill: reduce Subdivisions")
+    start = len(coords)
+    try:
+        coords.extend(lattice(outlines,pitch,min(2*pitch,0.55*area/perimeter)))
+    except ValueError as exc:
+        raise ValueError("Fill: reduce Subdivisions for this opening") from exc
+    if len(coords)==start:
+        # A tiny or narrow domain may miss all lattice sites. Place one
+        # sample at the centre of its largest inscribed triangle circle.
+        best=0
+        for tri in triangulate_domain(coords,constraints,eps):
+            a,b,c=(coords[i] for i in tri)
+            x,y,z=(b-c).length,(c-a).length,(a-b).length
+            radius=abs((b-a).cross(c-a))/(x+y+z)
+            if radius>best:
+                best=radius
+                point=(x*a+y*b+z*c)/(x+y+z)
+        if best>eps:
+            coords.append(point)
+    if len(coords)>MAX_SAMPLES:
+        raise ValueError("Fill: reduce Subdivisions")
+    return triangulate_domain(coords,constraints,eps)
+
+
+def triangle_patch(bm, group, plane, limit, warnings, split, angle, fill_levels=0):
     origin, basis, rings, uv = plane
     if limit <= 0:
         raise ValueError("Max Edge Length must be positive")
@@ -594,13 +633,16 @@ def triangle_patch(bm, group, plane, limit, warnings, split, angle):
         width = (areas[0]-sum(areas[1:]))/sum(sizes)
         if width>eps:
             pitch = min(pitch, width*.64)
-    elif max(sizes)>limit+4*eps:
+    elif not fill_levels and max(sizes)>limit+4*eps:
         warnings.add("Long rim edges locked: enable Subdivide Boundary")
     verts,coords,constraints,plans,actual = sampled_border(group,rings,uv,basis,pitch,split)
-    coords.extend(lattice(outlines,pitch))
-    if len(coords)>MAX_SAMPLES:
-        raise ValueError("Increase Max Edge Length: too many points")
-    inside = adaptive_cdt(coords,constraints,eps,limit,angle,warnings)
+    if fill_levels:
+        inside = fill_refinement(coords,constraints,outlines,eps,fill_levels)
+    else:
+        coords.extend(lattice(outlines,pitch))
+        if len(coords)>MAX_SAMPLES:
+            raise ValueError("Increase Max Edge Length: too many points")
+        inside = adaptive_cdt(coords,constraints,eps,limit,angle,warnings)
     border = {tuple(sorted(e)) for e in constraints}
     if not inside:
         return []
@@ -1002,15 +1044,19 @@ def fill_boundaries(bm, max_sides, selected_only, method, span, offset, simple, 
             if base_count * (5**levels) > 500000:
                 warnings.add("Reduce Subdivisions for this large opening")
                 continue
-        if method == "TRI" or uv_mode != "NONE":
+        refined_fill = method == "FILL" and levels > 0
+        if method == "TRI" or refined_fill or uv_mode != "NONE":
             try:
                 plane = frame(group, matrix)
             except ValueError as exc:
                 warnings.add(str(exc))
                 continue
-        if method == "TRI":
+        if method == "TRI" or refined_fill:
             try:
-                faces = triangle_patch(bm, group, plane, spacing, warnings, split, angle)
+                if refined_fill:
+                    faces = triangle_patch(bm, group, plane, 1.0, warnings, False, 0, levels)
+                else:
+                    faces = triangle_patch(bm, group, plane, spacing, warnings, split, angle)
                 edges = [e for part in group for e in part[0]]
             except (ValueError, RuntimeError) as exc:
                 warnings.add(str(exc))
@@ -1024,8 +1070,6 @@ def fill_boundaries(bm, max_sides, selected_only, method, span, offset, simple, 
             if faces and patches is not None:
                 width = resolved[0]
                 height = len(edges) // 2 - width
-        elif len(group) == 1 and method == "FILL":
-            faces = bmesh.ops.holes_fill(bm, edges=edges, sides=max_sides)["faces"]
         else:
             if ring[2].length < 0.9:
                 warnings.add("Skipped a degenerate contour")
@@ -1046,7 +1090,7 @@ def fill_boundaries(bm, max_sides, selected_only, method, span, offset, simple, 
             continue
         for f in faces:
             f.normal_update()
-        if levels and method != "TRI":
+        if levels and method in {"QUAD","GRID"}:
             faces = refine(bm, faces, levels)
         try:
             moves = _curve(group, faces, matrix, curve, warnings, method, original)
@@ -1156,7 +1200,7 @@ def grid_preview(context, max_sides, span, offset, simple, method="GRID", outlin
 
 def method_property():
     return EnumProperty(name="Method", items=[
-        ("FILL", "Fill", "Fill boundaries while preserving planar cutouts"),
+        ("FILL", "Fill", "Beauty triangulation (Alt+F) at zero subdivisions. Refine the interior with constrained Delaunay at higher levels"),
         ("TRI", "Triangulated", "Adaptive constrained Delaunay fill with adjustable vertex density"),
         ("QUAD", "Quad Fill", "Pair new triangles while keeping the original rim"),
         ("GRID", "Grid Fill", "Create quads on simple even loops")], default="FILL")
@@ -2157,7 +2201,7 @@ class CAPHOLES_AddonPreferences(bpy.types.AddonPreferences):
                 "Collision checks cover faces of the same base mesh. The tool reduces curvature or skips unsafe patches. Other objects and modifiers are excluded.",
             )),
             ("Fill methods", (
-                "Fill closes simple rims and preserves coplanar cutouts in extruded letters.",
+                "Fill uses Blender beauty triangulation at level 0 (Alt+F). Levels 1–3 add interior samples and use constrained Delaunay. Original rims and letter cutouts stay fixed.",
                 "Triangulated uses constrained Delaunay triangulation. Reduce Max Edge Length for denser vertex painting. Min Angle is a target.",
                 "Subdivide Boundary inserts vertices on rim edges and adds corners to neighboring faces. For a 20 mm stroke try 5 mm with this enabled.",
                 "Quad Fill pairs suitable triangles. Green squares identify quads and orange triangles identify remaining triangles. Both are valid faces. Blue marks the rim and turquoise marks new edges. Counts cover the selection, counting linked meshes once. Lower Shape Angle for squarer quads.",
